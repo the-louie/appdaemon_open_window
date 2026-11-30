@@ -50,6 +50,10 @@ import irisone_bus
 import notification_policy as policy
 
 
+# T-66: published by appdaemon_nowcast_alarm's RainPublisher.
+RAIN_ENTITY = f"{irisone_bus.DOMAIN}.weather_rain_expected"
+
+
 class TemperatureWindowNotification(hass.Hass):
     """AppDaemon app that monitors temperature and window/door sensors and sends notifications when conditions are met."""
 
@@ -403,6 +407,22 @@ class TemperatureWindowNotification(hass.Hass):
             self.log(f"MET.no nowcast fetch failed: {e}", level="WARNING")
             return None, None
 
+    def _bus_rain(self) -> bool | None:
+        """irisone.weather_rain_expected: True/False, or None if it can't be trusted."""
+        try:
+            state = self.get_state(RAIN_ENTITY, attribute="all")
+        except Exception as err:  # the bus is a hint; never let it stop a check
+            self.log(f"Could not read {RAIN_ENTITY}: {err}", level="WARNING")
+            return None
+        fact = irisone_bus.read_fact(state, time.time())
+        if fact == "on":
+            first = irisone_bus.read_attr(state, "first_rain", time.time())
+            self.log(f"Rain expected (shared forecast, first rain {first})", level="INFO")
+            return True
+        if fact == "off":
+            return False
+        return None
+
     def _precipitation_expected(self) -> bool:
         """True if the MET.no nowcast shows rain within 30 minutes.
 
@@ -413,6 +433,12 @@ class TemperatureWindowNotification(hass.Hass):
         """
         if not self.nowcast_enabled:
             return False
+        # T-66: the shared answer first (rain now or within 90 min). Only when it
+        # says nothing -- missing, unknown or stale -- fall back to asking MET.no
+        # directly with the 30-min horizon (H-35), which fails open itself.
+        bus = self._bus_rain()
+        if bus is not None:
+            return bus
         now = time.time()
         if now < self._precipitation_cache["valid_until"]:
             return self._precipitation_cache["result"]
