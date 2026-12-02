@@ -96,3 +96,47 @@ open_window_notification:
   # Where the cooldowns and any "Ignore today" are kept. Outside the app
   # directory so a redeploy does not wipe them.
   state_file: /conf/open_window_open_window.json
+
+# ═══ Door left open too long (T-65) ═══════════════════════════════════════
+#
+# A second app in this repo: module i1_door_open, rules in door_rules.py.
+# Warns when a door stands open longer than the outdoor temperature allows,
+# then repeats every `repeat_after_s` until it closes. One band set for all
+# doors (owner 2026-12-02); a door may override it with its own `bands`.
+door_open_too_long:
+  module: i1_door_open
+  class: DoorOpenTooLong
+  persons:
+    - name: anders
+      notify: mobile_app_pixel_9_pro    # gated by irisone.presence_* (T-69)
+  temperature:
+    sensor: sensor.ute_temperatur       # the combined outdoor reading (H-64)
+    fallback: weather.forecast_home     # its `temperature` attribute
+    max_age_s: 3600                     # last good primary value is used this long
+  # First band whose `below` is above the temperature wins; minutes: null = never.
+  # An open door that has been warned stays warned until it closes, whatever
+  # the temperature does (no flapping across a band edge).
+  bands:
+    - {below: 0, minutes: 10}
+    - {below: 8, minutes: 15}
+    - {below: 15, minutes: 30}
+    - {below: 20, minutes: 120}
+    - {below: null, minutes: null}
+  unknown_temp_minutes: 15             # no temperature at all: fail toward warning
+  repeat_after_s: 900                  # owner 2026-12-02: every 15 min until closed
+  quiet_hours: true                    # the FIRST warning always goes out; repeats wait 22-07
+  urgent_when_house_empty: true        # URGENT reaches people who are away
+  doors:
+    - entity: binary_sensor.altandorr_door_sensor
+      name: Altandörren
+    - entity: binary_sensor.entredorr_door_sensor
+      name: Entrédörren
+    - entity: binary_sensor.kallardorren_door_sensor
+      name: Källardörren
+    - entity: binary_sensor.sovrum_balkong_door_sensor
+      name: Balkongdörren i sovrummet
+    - entity: binary_sensor.v1_balkong_dorr_oppning
+      name: Balkongdörren i TV-rummet
+    # binary_sensor.lumi_lumi_sensor_magnet_aq2_on_off: uterum skjutdörr, broken (H-43)
+  state_file: /conf/door_open_door_open_too_long.json
+  notification_channel: temperature_alerts

@@ -1,0 +1,326 @@
+"""
+Warn when a door has been left open too long, scaled by outside temperature (T-65).
+
+A separate app from TemperatureWindowNotification, in the same repo so it shares
+the byte-identical notification_policy / irisone_bus / ha_states copies. The
+rules live in door_rules.py (pure, tested without AppDaemon).
+
+Owner answers 2026-12-02: one band set for all doors, repeat every 15 min while
+the door stays open, no motion hold-off.
+
+Configuration example:
+door_open_too_long:
+  module: i1_door_open
+  class: DoorOpenTooLong
+  persons:
+    - name: anders
+      notify: mobile_app_pixel_9_pro
+  temperature:
+    sensor: sensor.ute_temperatur        # required, must exist
+    fallback: weather.forecast_home      # optional; its `temperature` attribute
+    max_age_s: 3600                      # last good primary value is used this long
+  bands:                                 # optional, defaults below
+    - {below: 0, minutes: 10}
+    - {below: 8, minutes: 15}
+    - {below: 15, minutes: 30}
+    - {below: 20, minutes: 120}
+    - {below: null, minutes: null}       # catch-all, last: >= 20 C never
+  unknown_temp_minutes: 15
+  repeat_after_s: 900
+  urgent_when_house_empty: true
+  doors:
+    - entity: binary_sensor.altandorr_door_sensor
+      name: Altandörren
+  state_file: /conf/door_open_door_open_too_long.json
+  notification_channel: temperature_alerts
+"""
+
+import json
+import os
+import time
+import traceback
+
+import appdaemon.plugins.hass.hassapi as hass
+
+import door_rules as rules
+import ha_states
+import irisone_bus
+import notification_policy as policy
+
+ANYONE_HOME = f"{irisone_bus.DOMAIN}.presence_anyone_home"
+ACTION_PREFIX = "DOOR_IGNORE"
+FAR_FUTURE_S = 10 * 365 * 86400
+KNOWN_KEYS = {
+    "module", "class", "persons", "temperature", "bands", "unknown_temp_minutes",
+    "repeat_after_s", "urgent_when_house_empty", "doors", "state_file",
+    "notification_channel", "notification_priority", "quiet_hours", "quiet_start",
+    "quiet_end", "priority", "log", "dependencies", "global_dependencies", "plugin",
+}
+
+
+def validate(args, name):
+    """Parse and check the config (D1: fail loud). Returns a dict. No HA access."""
+    unknown = set(args) - KNOWN_KEYS
+    if unknown:
+        raise ValueError(f"unknown config key(s): {', '.join(sorted(unknown))}")
+    persons = args.get("persons")
+    if not isinstance(persons, list) or not persons:
+        raise ValueError("persons must be a non-empty list")
+    for i, p in enumerate(persons):
+        if not isinstance(p, dict) or not isinstance(p.get("notify"), str) or not p["notify"].strip():
+            raise ValueError(f"persons[{i}] needs a non-empty 'notify'")
+        if "tracker" in p:
+            raise ValueError(f"persons[{i}].tracker was removed (T-69): presence comes "
+                             f"from irisone.presence_*; delete the key")
+    temp = args.get("temperature")
+    if not isinstance(temp, dict) or not isinstance(temp.get("sensor"), str):
+        raise ValueError("temperature.sensor is required")
+    if set(temp) - {"sensor", "fallback", "max_age_s"}:
+        raise ValueError("temperature takes only sensor, fallback, max_age_s")
+    max_age = temp.get("max_age_s", rules.DEFAULT_TEMP_MAX_AGE_S)
+    bands = rules.validate_bands(args.get("bands", rules.DEFAULT_BANDS))
+    unknown_minutes = args.get("unknown_temp_minutes", rules.DEFAULT_UNKNOWN_TEMP_MINUTES)
+    repeat = args.get("repeat_after_s", rules.DEFAULT_REPEAT_AFTER_S)
+    for key, value in (("temperature.max_age_s", max_age), ("unknown_temp_minutes", unknown_minutes),
+                       ("repeat_after_s", repeat)):
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ValueError(f"{key} must be a positive integer")
+    doors = args.get("doors")
+    if not isinstance(doors, list) or not doors:
+        raise ValueError("doors must be a non-empty list")
+    parsed, seen = [], set()
+    for i, d in enumerate(doors):
+        if not isinstance(d, dict) or not isinstance(d.get("entity"), str) or not isinstance(d.get("name"), str):
+            raise ValueError(f"doors[{i}] needs 'entity' and 'name'")
+        if set(d) - {"entity", "name", "bands"}:
+            raise ValueError(f"doors[{i}] takes only entity, name, bands")
+        if d["entity"] in seen:
+            raise ValueError(f"doors[{i}]: {d['entity']} is listed twice")
+        seen.add(d["entity"])
+        door_bands = rules.validate_bands(d["bands"]) if "bands" in d else bands
+        parsed.append({"entity": d["entity"], "name": d["name"], "bands": door_bands})
+    quiet = args.get("quiet_hours", True)
+    return {
+        "persons": [p["notify"] for p in persons],
+        "sensor": temp["sensor"], "fallback": temp.get("fallback"), "max_age_s": max_age,
+        "unknown_minutes": unknown_minutes, "repeat_after_s": repeat,
+        "urgent_when_empty": bool(args.get("urgent_when_house_empty", True)),
+        "doors": parsed,
+        "state_file": args.get("state_file", f"/conf/door_open_{name}.json"),
+        "channel": args.get("notification_channel", "temperature_alerts"),
+        "priority": args.get("notification_priority", "high"),
+        "quiet_start": args.get("quiet_start", policy.DEFAULT_QUIET_START) if quiet else 0,
+        "quiet_end": args.get("quiet_end", policy.DEFAULT_QUIET_END) if quiet else 0,
+    }
+
+
+class DoorOpenTooLong(hass.Hass):
+    """One instance watches every configured door against one outdoor temperature."""
+
+    def initialize(self):
+        try:
+            self.cfg = validate(self.args, self.name)
+        except ValueError as e:
+            self.log(f"[DOOR001] Configuration error: {e}", level="ERROR")
+            raise
+        missing = [e for e in [self.cfg["sensor"]] + [d["entity"] for d in self.cfg["doors"]]
+                   if not self.entity_exists(e)]
+        if self.cfg["fallback"] and not self.entity_exists(self.cfg["fallback"]):
+            missing.append(self.cfg["fallback"])
+        if missing:
+            self.log(f"[DOOR001] Configuration error: not in HA: {', '.join(missing)}", level="ERROR")
+            raise ValueError(f"entities not in HA: {', '.join(missing)}")
+        # A-71.5: a stale shared module elsewhere on the import path must fail here.
+        if not hasattr(policy, "should_notify") or not hasattr(irisone_bus, "presence_for_target"):
+            raise RuntimeError(f"stale shared module on the import path: "
+                               f"{policy.__file__}, {irisone_bus.__file__}")
+        if not hasattr(policy, "URGENT") or not hasattr(policy, "NON_URGENT"):
+            raise RuntimeError(f"stale notification_policy: {policy.__file__}")
+        self._drop_logged = {}
+        self._frozen = set()
+        self._temp_warned = False
+        self._last_good = None
+        self.doors, self.d2 = self._load_state()
+        now = time.time()
+        for d in self.cfg["doors"]:
+            e = d["entity"]
+            live = self.get_state(e)
+            rec = rules.reconcile(self.doors.get(e), live, self._last_changed(e), now)
+            if rec is None:
+                self.doors.pop(e, None)
+                self.d2 = rules.forget_door(self.d2, e)
+            else:
+                self.doors[e] = rec
+                if ha_states.not_reporting(live):
+                    self._frozen.add(e)
+            self.listen_state(self._on_door, e)
+        self._save_state()
+        self.listen_event(self._on_action, "mobile_app_notification_action")
+        self.run_every(self._tick, "now+60", 60)
+        self.log("[DOOR002] watching {} door(s), temperature {}{}, repeat {} s, open now: {}".format(
+            len(self.cfg["doors"]), self.cfg["sensor"],
+            f" (fallback {self.cfg['fallback']})" if self.cfg["fallback"] else "",
+            self.cfg["repeat_after_s"], ", ".join(sorted(self.doors)) or "none"))
+
+    # --- inputs -------------------------------------------------------------
+
+    def _last_changed(self, entity):
+        try:
+            value = self.get_state(entity, attribute="last_changed")
+            return self.convert_utc(value).timestamp() if value else None
+        except Exception:  # an odd timestamp only makes the timer start now
+            return None
+
+    def _on_door(self, entity, attribute, old, new, kwargs):
+        now = time.time()
+        if new == rules.OPEN:
+            if entity in self._frozen:
+                self._frozen.discard(entity)
+                self.log(f"[DOOR003] {entity} reporting again, still open")
+            if entity not in self.doors:
+                self.doors[entity] = {"open_since": now, "warned": False}
+        elif new == rules.CLOSED:
+            if entity in self._frozen:
+                self._frozen.discard(entity)
+                self.log(f"[DOOR003] {entity} reporting again, closed")
+            if self.doors.pop(entity, None) and any(k.startswith(f"door:{entity}|") for k in self.d2):
+                self.log(f"[DOOR004] {entity} closed")
+            self.d2 = rules.forget_door(self.d2, entity)
+        else:
+            if entity in self.doors and entity not in self._frozen:
+                self._frozen.add(entity)
+                self.log(f"[DOOR003] {entity} is {new} while open: timer frozen")
+            return
+        self._save_state()
+
+    def _temperature(self, now):
+        primary = self.get_state(self.cfg["sensor"])
+        fallback = None
+        if self.cfg["fallback"]:
+            fallback = self.get_state(self.cfg["fallback"], attribute="temperature")
+        temp, source, self._last_good = rules.pick_temperature(
+            primary, self._last_good, fallback, now, self.cfg["max_age_s"])
+        if source == "unknown" and not self._temp_warned:
+            self._temp_warned = True
+            self.log(f"[DOOR005] outdoor temperature unknown ({self.cfg['sensor']}={primary}): "
+                     f"using {self.cfg['unknown_minutes']} min", level="WARNING")
+        elif source != "unknown":
+            self._temp_warned = False
+        return temp, source
+
+    # --- the check ----------------------------------------------------------
+
+    def _tick(self, kwargs):
+        now = time.time()
+        if not self.doors:
+            return
+        temp, source = self._temperature(now)
+        for d in self.cfg["doors"]:
+            e = d["entity"]
+            rec = self.doors.get(e)
+            if rec is None or e in self._frozen:
+                continue
+            minutes = rules.threshold_minutes(d["bands"], temp, self.cfg["unknown_minutes"])
+            if not rules.is_due(rec, now, minutes):
+                continue
+            message = rules.format_message(d["name"], now - rec["open_since"], temp, source)
+            if self._send(e, message, now):
+                rec["warned"] = True
+                self._save_state()
+
+    def _house_empty(self, now):
+        state = self.get_state(ANYONE_HOME, attribute="all")
+        return irisone_bus.read_fact(state, now) == "away"
+
+    def _send(self, entity, message, now):
+        """Send to every person; returns True if at least one send went out."""
+        urgent = self.cfg["urgent_when_empty"] and self._house_empty(now)
+        domain = self.get_state(irisone_bus.DOMAIN)
+        hour = self.get_now().hour
+        sent = False
+        for target in self.cfg["persons"]:
+            in_home, since = irisone_bus.presence_for_target(domain, target, now)
+            if urgent:
+                gate_send, gate_reason = policy.should_notify(policy.URGENT, in_home)
+            else:
+                gate_send, gate_reason = policy.should_notify(policy.NON_URGENT, in_home)
+            urgency = policy.URGENT if urgent else policy.NON_URGENT
+            if not gate_send:
+                self._report_gate(entity, target, urgency, False, gate_reason)
+                if policy.drop_log_due(entity, target, since, self._drop_logged):
+                    self.log(f"[presence] dropped {self.name}/{entity} to {target}: {gate_reason}")
+                continue
+            key = rules.d2_key(entity, target)
+            send, _reason = policy.decide(key, now, hour, self.d2,
+                                          quiet_start=self.cfg["quiet_start"],
+                                          quiet_end=self.cfg["quiet_end"],
+                                          repeat_after=self.cfg["repeat_after_s"])
+            if not send:
+                continue
+            try:
+                data = {"actions": [{"action": f"{ACTION_PREFIX}|{self.name}|{entity}|{target}",
+                                     "title": "Ignorera tills stängd"}]}
+                self.call_service(f"notify/{target}", title="Dörr öppen", message=message,
+                                  data={**data, **self._notification_data()})
+            except Exception as e:
+                line = traceback.extract_tb(e.__traceback__)[-1].lineno
+                self.log(f"[DOOR006] send to {target} failed: {e} (line {line})", level="ERROR")
+                continue
+            self.d2[key] = now
+            sent = True
+            self._report_gate(entity, target, urgency, True, gate_reason)
+            self.log(f"[DOOR007] {message} -> {target} ({urgency}, {gate_reason})")
+        return sent
+
+    def _notification_data(self):
+        if not self.cfg["channel"]:
+            return {}
+        data = {"channel": self.cfg["channel"]}
+        if self.cfg["priority"]:
+            data.update(priority=self.cfg["priority"], ttl=0)
+        return data
+
+    def _report_gate(self, entity, target, urgency, send, reason):
+        """Count the decision in irisone.notify_gate_stats (IQ-28). Never blocks a send."""
+        try:
+            self.fire_event(irisone_bus.GATE_EVENT, **irisone_bus.gate_event(
+                self.name, entity, target, urgency, send, reason))
+        except Exception as e:
+            self.log(f"[presence] could not report gate decision: {e}", level="WARNING")
+
+    def _on_action(self, event_name, data, kwargs):
+        """'Ignorera tills stängd': silence this door for this person until it closes."""
+        parts = str(data.get("action", "")).split("|")
+        if len(parts) != 4 or parts[0] != ACTION_PREFIX or parts[1] != self.name:
+            return
+        entity, target = parts[2], parts[3]
+        if entity not in self.doors:
+            return
+        self.d2[rules.d2_key(entity, target)] = time.time() + FAR_FUTURE_S
+        self._save_state()
+        self.log(f"[DOOR008] {target} ignores {entity} until it closes")
+
+    # --- persistence --------------------------------------------------------
+
+    def _load_state(self):
+        try:
+            with open(self.cfg["state_file"], encoding="utf-8") as fh:
+                data = json.load(fh)
+            doors = {e: r for e, r in (data.get("doors") or {}).items()
+                     if isinstance(r, dict) and isinstance(r.get("open_since"), (int, float))}
+            d2 = {k: v for k, v in (data.get("d2") or {}).items() if isinstance(v, (int, float))}
+            return doors, d2
+        except FileNotFoundError:
+            return {}, {}
+        except (ValueError, OSError, AttributeError) as e:
+            self.log(f"[DOOR009] state file unreadable, starting empty: {e}", level="WARNING")
+            return {}, {}
+
+    def _save_state(self):
+        tmp = f"{self.cfg['state_file']}.tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump({"doors": self.doors, "d2": self.d2}, fh)
+            os.replace(tmp, self.cfg["state_file"])
+        except OSError as e:
+            self.log(f"[DOOR009] could not save state: {e}", level="WARNING")

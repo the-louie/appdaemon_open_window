@@ -202,3 +202,27 @@ The only requirements are:
 2. Include the license disclaimer
 
 This makes the script suitable for both personal and commercial use with minimal restrictions.
+## Door left open too long (`i1_door_open.DoorOpenTooLong`)
+
+A second app in this repository. It warns when a door has stood open longer than
+the outdoor temperature allows, and repeats until the door closes.
+
+- **Threshold** from a list of temperature bands (default: below 0 °C 10 min,
+  0–8 °C 15 min, 8–15 °C 30 min, 15–20 °C 120 min, 20 °C and above never). One
+  band set for all doors; a door may set its own `bands`. Unknown temperature:
+  `unknown_temp_minutes` (15).
+- **Temperature**: `temperature.sensor`, then its last good value younger than
+  `max_age_s`, then the `fallback` weather entity's `temperature` attribute.
+- **Latched**: once a door has been warned, it stays "too long" until it closes.
+- **Repeats** every `repeat_after_s` (900). The first warning goes out at any
+  hour; repeats wait out quiet hours (22–07) unless `quiet_hours: false`.
+- **Presence**: NON_URGENT, so a person who is away is skipped, except when
+  nobody is home (`irisone.presence_anyone_home` = away) and
+  `urgent_when_house_empty` is true: then URGENT, to everyone.
+- **"Ignorera tills stängd"** (ignore until closed) on the notification silences
+  that door for that person until it closes.
+- **Restarts**: open doors and repeat timers are kept in `state_file`. A door
+  that is open at start-up with no stored record counts from its `last_changed`.
+- **Unavailable** while open: the timer is frozen; nothing is sent until the
+  sensor reports again.
+- Log codes `[DOOR001]`–`[DOOR009]`. Full config: `config.yaml.example`.
