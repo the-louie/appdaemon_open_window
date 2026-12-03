@@ -127,6 +127,7 @@ door_open_too_long:
     - {below: null, minutes: 10, only_when_empty: true}
   unknown_temp_minutes: 3              # no temperature at all: fail toward warning
   repeat_after_s: 900                  # owner 2026-12-02: every 15 min until closed
+  mute_s: 43200                        # "Tysta" on a warning: all door warnings, everyone, 12 h
   quiet_hours: true                    # the FIRST warning always goes out; repeats wait 22-07
   urgent_when_house_empty: true        # URGENT reaches people who are away
   doors:

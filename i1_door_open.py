@@ -26,6 +26,7 @@ door_open_too_long:
     - {below: null, minutes: 10, only_when_empty: true}   # >= 20 C: only when nobody is home
   unknown_temp_minutes: 3
   repeat_after_s: 900
+  mute_s: 43200                        # 'Tysta' on a warning mutes all door warnings this long
   urgent_when_house_empty: true
   doors:
     - entity: binary_sensor.altandorr_door_sensor
@@ -47,13 +48,13 @@ import irisone_bus
 import notification_policy as policy
 
 ANYONE_HOME = f"{irisone_bus.DOMAIN}.presence_anyone_home"
-ACTION_PREFIX = "DOOR_IGNORE"
-FAR_FUTURE_S = 10 * 365 * 86400
+ACTION_PREFIX = "DOOR_MUTE"
+DEFAULT_MUTE_S = 12 * 3600
 KNOWN_KEYS = {
     "module", "class", "persons", "temperature", "bands", "unknown_temp_minutes",
     "repeat_after_s", "urgent_when_house_empty", "doors", "state_file",
     "notification_channel", "notification_priority", "quiet_hours", "quiet_start",
-    "quiet_end", "priority", "log", "dependencies", "global_dependencies", "plugin",
+    "quiet_end", "mute_s", "priority", "log", "dependencies", "global_dependencies", "plugin",
     "name", "config_path",  # AppDaemon 4.5 injects these into args
 }
 
@@ -81,8 +82,9 @@ def validate(args, name):
     bands = rules.validate_bands(args.get("bands", rules.DEFAULT_BANDS))
     unknown_minutes = args.get("unknown_temp_minutes", rules.DEFAULT_UNKNOWN_TEMP_MINUTES)
     repeat = args.get("repeat_after_s", rules.DEFAULT_REPEAT_AFTER_S)
+    mute = args.get("mute_s", DEFAULT_MUTE_S)
     for key, value in (("temperature.max_age_s", max_age), ("unknown_temp_minutes", unknown_minutes),
-                       ("repeat_after_s", repeat)):
+                       ("repeat_after_s", repeat), ("mute_s", mute)):
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise ValueError(f"{key} must be a positive integer")
     doors = args.get("doors")
@@ -103,7 +105,7 @@ def validate(args, name):
     return {
         "persons": [p["notify"] for p in persons],
         "sensor": temp["sensor"], "fallback": temp.get("fallback"), "max_age_s": max_age,
-        "unknown_minutes": unknown_minutes, "repeat_after_s": repeat,
+        "unknown_minutes": unknown_minutes, "repeat_after_s": repeat, "mute_s": mute,
         "urgent_when_empty": bool(args.get("urgent_when_house_empty", True)),
         "doors": parsed,
         "state_file": args.get("state_file", f"/conf/door_open_{name}.json"),
@@ -140,7 +142,7 @@ class DoorOpenTooLong(hass.Hass):
         self._frozen = set()
         self._temp_warned = False
         self._last_good = None
-        self.doors, self.d2 = self._load_state()
+        self.doors, self.d2, self.muted_until = self._load_state()
         now = time.time()
         for d in self.cfg["doors"]:
             e = d["entity"]
@@ -212,7 +214,7 @@ class DoorOpenTooLong(hass.Hass):
 
     def _tick(self, kwargs):
         now = time.time()
-        if not self.doors:
+        if not self.doors or now < self.muted_until:
             return
         temp, source = self._temperature(now)
         house_empty = self._house_empty(now)
@@ -259,8 +261,8 @@ class DoorOpenTooLong(hass.Hass):
             if not send:
                 continue
             try:
-                data = {"actions": [{"action": f"{ACTION_PREFIX}|{self.name}|{entity}|{target}",
-                                     "title": "Ignorera tills stängd"}]}
+                data = {"actions": [{"action": f"{ACTION_PREFIX}|{self.name}",
+                                     "title": "Tysta"}]}
                 self.call_service(f"notify/{target}", title="Dörr öppen", message=message,
                                   data={**data, **self._notification_data()})
             except Exception as e:
@@ -290,16 +292,13 @@ class DoorOpenTooLong(hass.Hass):
             self.log(f"[presence] could not report gate decision: {e}", level="WARNING")
 
     def _on_action(self, event_name, data, kwargs):
-        """'Ignorera tills stängd': silence this door for this person until it closes."""
-        parts = str(data.get("action", "")).split("|")
-        if len(parts) != 4 or parts[0] != ACTION_PREFIX or parts[1] != self.name:
+        """'Tysta' (owner 2026-12-03): mute every door warning, for everyone, for mute_s (12 h)."""
+        if str(data.get("action", "")) != f"{ACTION_PREFIX}|{self.name}":
             return
-        entity, target = parts[2], parts[3]
-        if entity not in self.doors:
-            return
-        self.d2[rules.d2_key(entity, target)] = time.time() + FAR_FUTURE_S
+        self.muted_until = time.time() + self.cfg["mute_s"]
         self._save_state()
-        self.log(f"[DOOR008] {target} ignores {entity} until it closes")
+        self.log("[DOOR008] muted for everyone until {}".format(
+            time.strftime("%Y-%m-%d %H:%M", time.localtime(self.muted_until))))
 
     # --- persistence --------------------------------------------------------
 
@@ -310,18 +309,19 @@ class DoorOpenTooLong(hass.Hass):
             doors = {e: r for e, r in (data.get("doors") or {}).items()
                      if isinstance(r, dict) and isinstance(r.get("open_since"), (int, float))}
             d2 = {k: v for k, v in (data.get("d2") or {}).items() if isinstance(v, (int, float))}
-            return doors, d2
+            muted = data.get("muted_until", 0)
+            return doors, d2, muted if isinstance(muted, (int, float)) else 0
         except FileNotFoundError:
-            return {}, {}
+            return {}, {}, 0
         except (ValueError, OSError, AttributeError) as e:
             self.log(f"[DOOR009] state file unreadable, starting empty: {e}", level="WARNING")
-            return {}, {}
+            return {}, {}, 0
 
     def _save_state(self):
         tmp = f"{self.cfg['state_file']}.tmp"
         try:
             with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump({"doors": self.doors, "d2": self.d2}, fh)
+                json.dump({"doors": self.doors, "d2": self.d2, "muted_until": self.muted_until}, fh)
             os.replace(tmp, self.cfg["state_file"])
         except OSError as e:
             self.log(f"[DOOR009] could not save state: {e}", level="WARNING")

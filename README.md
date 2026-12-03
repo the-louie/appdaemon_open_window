@@ -219,8 +219,8 @@ the outdoor temperature allows, and repeats until the door closes.
 - **Presence**: NON_URGENT, so a person who is away is skipped, except when
   nobody is home (`irisone.presence_anyone_home` = away) and
   `urgent_when_house_empty` is true: then URGENT, to everyone.
-- **"Ignorera tills stängd"** (ignore until closed) on the notification silences
-  that door for that person until it closes.
+- **"Tysta"** (mute) on a warning mutes every door warning, for everyone, for
+  `mute_s` (12 h, owner 2026-12-03). The mute survives restarts.
 - **Restarts**: open doors and repeat timers are kept in `state_file`. A door
   that is open at start-up with no stored record counts from its `last_changed`.
 - **Unavailable** while open: the timer is frozen; nothing is sent until the
