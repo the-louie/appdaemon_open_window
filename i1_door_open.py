@@ -54,6 +54,7 @@ KNOWN_KEYS = {
     "repeat_after_s", "urgent_when_house_empty", "doors", "state_file",
     "notification_channel", "notification_priority", "quiet_hours", "quiet_start",
     "quiet_end", "priority", "log", "dependencies", "global_dependencies", "plugin",
+    "name", "config_path",  # AppDaemon 4.5 injects these into args
 }
 
 
