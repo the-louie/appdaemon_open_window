@@ -10,14 +10,16 @@ the door closes, no motion hold-off.
 
 import math
 
+# Owner 2026-12-03: <0 1 min, <10 2 min, <20 10 min, >=20 only when nobody is
+# home; adjusted to 2/3 min because 5 % of November openings lasted 36-54 s and
+# 1 % lasted 3-5 min (plan section 2), so 1 min would warn on carrying-in.
 DEFAULT_BANDS = [
-    {"below": 0, "minutes": 10},
-    {"below": 8, "minutes": 15},
-    {"below": 15, "minutes": 30},
-    {"below": 20, "minutes": 120},
-    {"below": None, "minutes": None},
+    {"below": 0, "minutes": 2},
+    {"below": 10, "minutes": 3},
+    {"below": 20, "minutes": 10},
+    {"below": None, "minutes": 10, "only_when_empty": True},
 ]
-DEFAULT_UNKNOWN_TEMP_MINUTES = 15
+DEFAULT_UNKNOWN_TEMP_MINUTES = 3
 DEFAULT_REPEAT_AFTER_S = 900
 DEFAULT_TEMP_MAX_AGE_S = 3600
 
@@ -25,17 +27,22 @@ OPEN, CLOSED = "on", "off"
 
 
 def validate_bands(bands):
-    """Return the bands as a list of (below, minutes) tuples, or raise ValueError.
+    """Return the bands as a list of (below, minutes, only_when_empty) tuples, or raise.
 
     `below` strictly increasing, the last band a catch-all (`below: null`).
-    `minutes` a positive int, or null for "never warn".
+    `minutes` a positive int, or null for "never warn". `only_when_empty`
+    (optional, default false): the band warns only when nobody is home.
     """
     if not isinstance(bands, list) or not bands:
         raise ValueError("bands must be a non-empty list")
     out, last = [], None
     for i, band in enumerate(bands):
-        if not isinstance(band, dict) or set(band) != {"below", "minutes"}:
-            raise ValueError(f"bands[{i}] must have exactly 'below' and 'minutes'")
+        if not isinstance(band, dict) or not {"below", "minutes"} <= set(band) <= {
+                "below", "minutes", "only_when_empty"}:
+            raise ValueError(f"bands[{i}] takes 'below', 'minutes' and optionally 'only_when_empty'")
+        only_empty = band.get("only_when_empty", False)
+        if not isinstance(only_empty, bool):
+            raise ValueError(f"bands[{i}].only_when_empty must be true or false")
         below, minutes = band["below"], band["minutes"]
         if below is not None:
             if isinstance(below, bool) or not isinstance(below, (int, float)):
@@ -47,23 +54,26 @@ def validate_bands(bands):
             raise ValueError(f"bands[{i}]: only the last band may have below: null")
         if minutes is not None and (isinstance(minutes, bool) or not isinstance(minutes, int) or minutes <= 0):
             raise ValueError(f"bands[{i}].minutes must be a positive integer or null")
-        out.append((below, minutes))
+        out.append((below, minutes, only_empty))
     if out[-1][0] is not None:
         raise ValueError("the last band must be the catch-all (below: null)")
     return out
 
 
-def threshold_minutes(bands, temp, unknown_minutes=DEFAULT_UNKNOWN_TEMP_MINUTES):
+def threshold_minutes(bands, temp, unknown_minutes=DEFAULT_UNKNOWN_TEMP_MINUTES,
+                      house_empty=False):
     """Minutes a door may stand open at `temp`, or None for never.
 
-    The first band whose `below` is above `temp` wins. An unknown temperature
-    fails toward warning (O4), not silence.
+    The first band whose `below` is above `temp` wins. A band marked
+    `only_when_empty` gives None unless `house_empty` is True (unknown presence
+    counts as someone home: a warm open door is not news). An unknown
+    temperature fails toward warning (O4), not silence.
     """
     if temp is None:
         return unknown_minutes
-    for below, minutes in bands:
+    for below, minutes, only_empty in bands:
         if below is None or temp < below:
-            return minutes
+            return None if only_empty and house_empty is not True else minutes
     return None  # unreachable with validated bands
 
 

@@ -109,20 +109,23 @@ door_open_too_long:
   persons:
     - name: anders
       notify: mobile_app_pixel_9_pro    # gated by irisone.presence_* (T-69)
+    - name: kicki
+      notify: mobile_app_angelinas_iphone_2025
   temperature:
     sensor: sensor.ute_temperatur       # the combined outdoor reading (H-64)
     fallback: weather.forecast_home     # its `temperature` attribute
     max_age_s: 3600                     # last good primary value is used this long
-  # First band whose `below` is above the temperature wins; minutes: null = never.
+  # First band whose `below` is above the temperature wins; minutes: null = never;
+  # only_when_empty: the band warns only when nobody is home (owner 2026-12-03:
+  # ">=20 no alert when people are home").
   # An open door that has been warned stays warned until it closes, whatever
   # the temperature does (no flapping across a band edge).
   bands:
-    - {below: 0, minutes: 10}
-    - {below: 8, minutes: 15}
-    - {below: 15, minutes: 30}
-    - {below: 20, minutes: 120}
-    - {below: null, minutes: null}
-  unknown_temp_minutes: 15             # no temperature at all: fail toward warning
+    - {below: 0, minutes: 2}
+    - {below: 10, minutes: 3}
+    - {below: 20, minutes: 10}
+    - {below: null, minutes: 10, only_when_empty: true}
+  unknown_temp_minutes: 3              # no temperature at all: fail toward warning
   repeat_after_s: 900                  # owner 2026-12-02: every 15 min until closed
   quiet_hours: true                    # the FIRST warning always goes out; repeats wait 22-07
   urgent_when_house_empty: true        # URGENT reaches people who are away
@@ -137,6 +140,10 @@ door_open_too_long:
       name: Balkongdörren i sovrummet
     - entity: binary_sensor.v1_balkong_dorr_oppning
       name: Balkongdörren i TV-rummet
+    - entity: binary_sensor.maggans_dorr_door_sensor
+      name: Maggans dörr
+    - entity: binary_sensor.vr_door_door_sensor
+      name: VR-dörren
     # binary_sensor.lumi_lumi_sensor_magnet_aq2_on_off: uterum skjutdörr, broken (H-43)
   state_file: /conf/door_open_door_open_too_long.json
   notification_channel: temperature_alerts

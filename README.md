@@ -207,10 +207,10 @@ This makes the script suitable for both personal and commercial use with minimal
 A second app in this repository. It warns when a door has stood open longer than
 the outdoor temperature allows, and repeats until the door closes.
 
-- **Threshold** from a list of temperature bands (default: below 0 °C 10 min,
-  0–8 °C 15 min, 8–15 °C 30 min, 15–20 °C 120 min, 20 °C and above never). One
-  band set for all doors; a door may set its own `bands`. Unknown temperature:
-  `unknown_temp_minutes` (15).
+- **Threshold** from a list of temperature bands (default: below 0 °C 2 min,
+  0–10 °C 3 min, 10–20 °C 10 min, 20 °C and above 10 min but only when nobody
+  is home: `only_when_empty`). One band set for all doors; a door may set its
+  own `bands`. Unknown temperature: `unknown_temp_minutes` (3).
 - **Temperature**: `temperature.sensor`, then its last good value younger than
   `max_age_s`, then the `fallback` weather entity's `temperature` attribute.
 - **Latched**: once a door has been warned, it stays "too long" until it closes.

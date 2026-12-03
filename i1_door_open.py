@@ -20,12 +20,11 @@ door_open_too_long:
     fallback: weather.forecast_home      # optional; its `temperature` attribute
     max_age_s: 3600                      # last good primary value is used this long
   bands:                                 # optional, defaults below
-    - {below: 0, minutes: 10}
-    - {below: 8, minutes: 15}
-    - {below: 15, minutes: 30}
-    - {below: 20, minutes: 120}
-    - {below: null, minutes: null}       # catch-all, last: >= 20 C never
-  unknown_temp_minutes: 15
+    - {below: 0, minutes: 2}
+    - {below: 10, minutes: 3}
+    - {below: 20, minutes: 10}
+    - {below: null, minutes: 10, only_when_empty: true}   # >= 20 C: only when nobody is home
+  unknown_temp_minutes: 3
   repeat_after_s: 900
   urgent_when_house_empty: true
   doors:
@@ -215,16 +214,17 @@ class DoorOpenTooLong(hass.Hass):
         if not self.doors:
             return
         temp, source = self._temperature(now)
+        house_empty = self._house_empty(now)
         for d in self.cfg["doors"]:
             e = d["entity"]
             rec = self.doors.get(e)
             if rec is None or e in self._frozen:
                 continue
-            minutes = rules.threshold_minutes(d["bands"], temp, self.cfg["unknown_minutes"])
+            minutes = rules.threshold_minutes(d["bands"], temp, self.cfg["unknown_minutes"], house_empty)
             if not rules.is_due(rec, now, minutes):
                 continue
             message = rules.format_message(d["name"], now - rec["open_since"], temp, source)
-            if self._send(e, message, now):
+            if self._send(e, message, now, house_empty):
                 rec["warned"] = True
                 self._save_state()
 
@@ -232,9 +232,9 @@ class DoorOpenTooLong(hass.Hass):
         state = self.get_state(ANYONE_HOME, attribute="all")
         return irisone_bus.read_fact(state, now) == "away"
 
-    def _send(self, entity, message, now):
+    def _send(self, entity, message, now, house_empty):
         """Send to every person; returns True if at least one send went out."""
-        urgent = self.cfg["urgent_when_empty"] and self._house_empty(now)
+        urgent = self.cfg["urgent_when_empty"] and house_empty
         domain = self.get_state(irisone_bus.DOMAIN)
         hour = self.get_now().hour
         sent = False
