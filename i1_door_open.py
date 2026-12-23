@@ -15,6 +15,11 @@ door_open_too_long:
   persons:
     - name: anders
       notify: mobile_app_pixel_9_pro
+    - name: kicki
+      notify: mobile_app_kicki_iphone
+      reporting_entity: sensor.kicki_iphone_battery_level   # optional, see below
+  silent_after_s: 172800               # a phone whose reporting_entity has not updated
+                                       # this long gets no warnings until it reports again
   temperature:
     sensor: sensor.ute_temperatur        # required, must exist
     fallback: weather.forecast_home      # optional; its `temperature` attribute
@@ -50,11 +55,12 @@ import notification_policy as policy
 ANYONE_HOME = f"{irisone_bus.DOMAIN}.presence_anyone_home"
 ACTION_PREFIX = "DOOR_MUTE"
 DEFAULT_MUTE_S = 12 * 3600
+DEFAULT_SILENT_AFTER_S = 48 * 3600
 KNOWN_KEYS = {
     "module", "class", "persons", "temperature", "bands", "unknown_temp_minutes",
     "repeat_after_s", "urgent_when_house_empty", "doors", "state_file",
     "notification_channel", "notification_priority", "quiet_hours", "quiet_start",
-    "quiet_end", "mute_s", "priority", "log", "dependencies", "global_dependencies", "plugin",
+    "quiet_end", "mute_s", "silent_after_s", "priority", "log", "dependencies", "global_dependencies", "plugin",
     "name", "config_path",  # AppDaemon 4.5 injects these into args
 }
 
@@ -73,6 +79,9 @@ def validate(args, name):
         if "tracker" in p:
             raise ValueError(f"persons[{i}].tracker was removed (T-69): presence comes "
                              f"from irisone.presence_*; delete the key")
+        if "reporting_entity" in p and (not isinstance(p["reporting_entity"], str)
+                                        or not p["reporting_entity"].strip()):
+            raise ValueError(f"persons[{i}].reporting_entity must be an entity id")
     temp = args.get("temperature")
     if not isinstance(temp, dict) or not isinstance(temp.get("sensor"), str):
         raise ValueError("temperature.sensor is required")
@@ -83,8 +92,9 @@ def validate(args, name):
     unknown_minutes = args.get("unknown_temp_minutes", rules.DEFAULT_UNKNOWN_TEMP_MINUTES)
     repeat = args.get("repeat_after_s", rules.DEFAULT_REPEAT_AFTER_S)
     mute = args.get("mute_s", DEFAULT_MUTE_S)
+    silent_after = args.get("silent_after_s", DEFAULT_SILENT_AFTER_S)
     for key, value in (("temperature.max_age_s", max_age), ("unknown_temp_minutes", unknown_minutes),
-                       ("repeat_after_s", repeat), ("mute_s", mute)):
+                       ("repeat_after_s", repeat), ("mute_s", mute), ("silent_after_s", silent_after)):
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise ValueError(f"{key} must be a positive integer")
     doors = args.get("doors")
@@ -104,6 +114,8 @@ def validate(args, name):
     quiet = args.get("quiet_hours", True)
     return {
         "persons": [p["notify"] for p in persons],
+        "reporting": {p["notify"]: p["reporting_entity"] for p in persons if "reporting_entity" in p},
+        "silent_after_s": silent_after,
         "sensor": temp["sensor"], "fallback": temp.get("fallback"), "max_age_s": max_age,
         "unknown_minutes": unknown_minutes, "repeat_after_s": repeat, "mute_s": mute,
         "urgent_when_empty": bool(args.get("urgent_when_house_empty", True)),
@@ -126,7 +138,7 @@ class DoorOpenTooLong(hass.Hass):
             self.log(f"[DOOR001] Configuration error: {e}", level="ERROR")
             raise
         missing = [e for e in [self.cfg["sensor"]] + [d["entity"] for d in self.cfg["doors"]]
-                   if not self.entity_exists(e)]
+                   + sorted(self.cfg["reporting"].values()) if not self.entity_exists(e)]
         if self.cfg["fallback"] and not self.entity_exists(self.cfg["fallback"]):
             missing.append(self.cfg["fallback"])
         if missing:
@@ -142,7 +154,7 @@ class DoorOpenTooLong(hass.Hass):
         self._frozen = set()
         self._temp_warned = False
         self._last_good = None
-        self.doors, self.d2, self.muted_until = self._load_state()
+        self.doors, self.d2, self.muted_until, self.silenced = self._load_state()
         now = time.time()
         for d in self.cfg["doors"]:
             e = d["entity"]
@@ -167,8 +179,11 @@ class DoorOpenTooLong(hass.Hass):
     # --- inputs -------------------------------------------------------------
 
     def _last_changed(self, entity):
+        return self._timestamp(entity, "last_changed")
+
+    def _timestamp(self, entity, attribute):
         try:
-            value = self.get_state(entity, attribute="last_changed")
+            value = self.get_state(entity, attribute=attribute)
             return self.convert_utc(value).timestamp() if value else None
         except Exception:  # an odd timestamp only makes the timer start now
             return None
@@ -242,6 +257,8 @@ class DoorOpenTooLong(hass.Hass):
         hour = self.get_now().hour
         sent = False
         for target in self.cfg["persons"]:
+            if self._phone_silent(target, now):
+                continue
             in_home, since = irisone_bus.presence_for_target(domain, target, now)
             if urgent:
                 gate_send, gate_reason = policy.should_notify(policy.URGENT, in_home)
@@ -274,6 +291,35 @@ class DoorOpenTooLong(hass.Hass):
             self._report_gate(entity, target, urgency, True, gate_reason)
             self.log(f"[DOOR007] {message} -> {target} ({urgency}, {gate_reason})")
         return sent
+
+    def _phone_silent(self, target, now):
+        """H-96: skip a phone whose app has stopped reporting; take it back by itself.
+
+        Paused when its reporting_entity has not updated for silent_after_s. Resumed
+        only when that entity's value differs from the value it had when paused: an
+        HA restart resets last_updated on every entity but restores the same value,
+        so a restart alone does not wake a dead phone back up.
+        """
+        entity = self.cfg["reporting"].get(target)
+        if entity is None:
+            return False
+        value = self.get_state(entity)
+        if target in self.silenced:
+            if ha_states.not_reporting(value) or value == self.silenced[target]:
+                return True
+            del self.silenced[target]
+            self._save_state()
+            self.log(f"[DOOR010] {target} reports again ({entity} = {value}): door warnings resumed")
+            return False
+        updated = self._timestamp(entity, "last_updated")
+        if updated is None or now - updated <= self.cfg["silent_after_s"]:
+            return False
+        self.silenced[target] = value
+        self._save_state()
+        self.log("[DOOR010] {} silent: {} not updated since {}; door warnings paused until "
+                 "it reports again".format(target, entity, time.strftime(
+                     "%Y-%m-%d %H:%M", time.localtime(updated))))
+        return True
 
     def _notification_data(self):
         if not self.cfg["channel"]:
@@ -310,18 +356,21 @@ class DoorOpenTooLong(hass.Hass):
                      if isinstance(r, dict) and isinstance(r.get("open_since"), (int, float))}
             d2 = {k: v for k, v in (data.get("d2") or {}).items() if isinstance(v, (int, float))}
             muted = data.get("muted_until", 0)
-            return doors, d2, muted if isinstance(muted, (int, float)) else 0
+            silenced = {k: v for k, v in (data.get("silenced") or {}).items()
+                        if k in self.cfg["reporting"]}
+            return doors, d2, muted if isinstance(muted, (int, float)) else 0, silenced
         except FileNotFoundError:
-            return {}, {}, 0
+            return {}, {}, 0, {}
         except (ValueError, OSError, AttributeError) as e:
             self.log(f"[DOOR009] state file unreadable, starting empty: {e}", level="WARNING")
-            return {}, {}, 0
+            return {}, {}, 0, {}
 
     def _save_state(self):
         tmp = f"{self.cfg['state_file']}.tmp"
         try:
             with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump({"doors": self.doors, "d2": self.d2, "muted_until": self.muted_until}, fh)
+                json.dump({"doors": self.doors, "d2": self.d2, "muted_until": self.muted_until,
+                           "silenced": self.silenced}, fh)
             os.replace(tmp, self.cfg["state_file"])
         except OSError as e:
             self.log(f"[DOOR009] could not save state: {e}", level="WARNING")
