@@ -57,6 +57,10 @@ RAIN_ENTITY = f"{irisone_bus.DOMAIN}.weather_rain_expected"
 class TemperatureWindowNotification(hass.Hass):
     """AppDaemon app that monitors temperature and window/door sensors and sends notifications when conditions are met."""
 
+    # What was last logged, so a lasting condition is logged once (see _log_situation).
+    _situation: str | None = None
+    _bus_rain_logged: bool = False
+
     def initialize(self):
         """Initialize the app and set up event listeners."""
         self.log("Loading TemperatureWindowNotification")
@@ -286,6 +290,18 @@ class TemperatureWindowNotification(hass.Hass):
         """Start periodic condition checking."""
         self.run_every(self._check_conditions, "now", 60)
 
+    def _log_situation(self, situation: str | None, text: str = "") -> None:
+        """Log when the situation changes, not on every 60 s check.
+
+        One warm room wrote 19,000 lines in 8.5 days (2026-12), about two thirds of the
+        AppDaemon log, and pushed everything else out of the kept files.
+        """
+        if situation == self._situation:
+            return
+        self._situation = situation
+        if text:
+            self.log(text)
+
     def _check_conditions(self, kwargs):
         """Check temperature and window conditions and send notifications if needed."""
         # Get temperature
@@ -301,12 +317,14 @@ class TemperatureWindowNotification(hass.Hass):
             # Temperature alone: no sensor says the window is already open.
             if temperature >= self.temperature_config["above"]:
                 if self._precipitation_expected():
-                    self.log("Skipping open window notification due to precipitation forecast")
+                    self._log_situation("rain", "Skipping open window notification due to precipitation forecast")
                     return
                 message = self.messages_config["above"]
                 co2_text = self._co2_text()
-                self.log(f"ALERT: {message}{co2_text}")
+                self._log_situation("above", f"ALERT: {message}{co2_text}")
                 self._send_notification("above", message, temperature, co2_text)
+                return
+            self._log_situation(None)
             return
 
         # Get window state
@@ -320,20 +338,21 @@ class TemperatureWindowNotification(hass.Hass):
         # Check if temperature is too high and window should be open but isn't
         if temperature >= temp_above and window_open != window_above:
             if window_above and self._precipitation_expected():
-                self.log("Skipping open window notification due to precipitation forecast")
+                self._log_situation("rain", "Skipping open window notification due to precipitation forecast")
                 return
             message = self.messages_config["above"]
             co2_text = self._co2_text()
-            self.log(f"ALERT: {message}{co2_text}")
+            self._log_situation("above", f"ALERT: {message}{co2_text}")
             self._send_notification("above", message, temperature, co2_text)
             return
 
         # Check if temperature is too low and window should be closed but isn't
         if temperature < temp_below and window_open != window_below:
             message = self.messages_config["below"]
-            self.log(f"ALERT: {message}")
+            self._log_situation("below", f"ALERT: {message}")
             self._send_notification("below", message, temperature)
             return
+        self._log_situation(None)
 
 
 
@@ -416,10 +435,13 @@ class TemperatureWindowNotification(hass.Hass):
             return None
         fact = irisone_bus.read_fact(state, time.time())
         if fact == "on":
-            first = irisone_bus.read_attr(state, "first_rain", time.time())
-            self.log(f"Rain expected (shared forecast, first rain {first})", level="INFO")
+            if not self._bus_rain_logged:
+                self._bus_rain_logged = True
+                first = irisone_bus.read_attr(state, "first_rain", time.time())
+                self.log(f"Rain expected (shared forecast, first rain {first})", level="INFO")
             return True
         if fact == "off":
+            self._bus_rain_logged = False
             return False
         return None
 
