@@ -62,7 +62,7 @@ DEFAULT_MUTE_S = 12 * 3600
 DEFAULT_SILENT_AFTER_S = 48 * 3600
 KNOWN_KEYS = {
     "module", "class", "persons", "temperature", "bands", "unknown_temp_minutes",
-    "repeat_after_s", "urgent_when_house_empty", "doors", "state_file",
+    "repeat_after_s", "urgent_when_house_empty", "urgent_when_unsure_s", "doors", "state_file",
     "notification_channel", "notification_priority", "quiet_hours", "quiet_start",
     "quiet_end", "mute_s", "silent_after_s", "priority", "log", "dependencies", "global_dependencies", "plugin",
     "name", "config_path",  # AppDaemon 4.5 injects these into args
@@ -97,13 +97,14 @@ def missing_adults(domain, persons):
     return sorted(n for n in names if f"{irisone_bus.DOMAIN}.presence_{n}" not in (domain or {}))
 
 
-def house_empty(domain, children, now):
+def house_empty(domain, receivers, children, now):
     """Is everybody known to be away? `children` are the receivers with `only_when_away`.
 
     A child counts only when known to be home: a phone that has stopped reporting must not
     take the warning from the adults. An adult who is unknown may be home, so then it's a no.
     """
-    adults = 0
+    if not all(irisone_bus.in_home_for_target(domain, t, now) is False for t in receivers if t not in children):
+        return False  # also when the presence app hasn't said anything about one of them yet
     for entity, state in (domain or {}).items():
         if not entity.startswith(f"{irisone_bus.DOMAIN}.presence_") or entity == ANYONE_HOME:
             continue
@@ -114,9 +115,7 @@ def house_empty(domain, children, now):
                 return False
         elif fact != "away":
             return False
-        else:
-            adults += 1
-    return adults > 0
+    return True
 
 
 def validate(args, name):
@@ -159,6 +158,9 @@ def validate(args, name):
                        ("repeat_after_s", repeat), ("mute_s", mute), ("silent_after_s", silent_after)):
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise ValueError(f"{key} must be a positive integer")
+    unsure = args.get("urgent_when_unsure_s", 0)
+    if isinstance(unsure, bool) or not isinstance(unsure, int) or unsure < 0:
+        raise ValueError("urgent_when_unsure_s must be 0 (off) or a number of seconds")
     doors = args.get("doors")
     if not isinstance(doors, list) or not doors:
         raise ValueError("doors must be a non-empty list")
@@ -182,6 +184,7 @@ def validate(args, name):
         "sensor": temp["sensor"], "fallback": temp.get("fallback"), "max_age_s": max_age,
         "unknown_minutes": unknown_minutes, "repeat_after_s": repeat, "mute_s": mute,
         "urgent_when_empty": bool(args.get("urgent_when_house_empty", True)),
+        "unsure_s": unsure,
         "doors": parsed,
         "state_file": args.get("state_file", f"/conf/door_open_{name}.json"),
         "channel": args.get("notification_channel", "temperature_alerts"),
@@ -296,7 +299,7 @@ class DoorOpenTooLong(hass.Hass):
         if not self.doors or now < self.muted_until:
             return
         temp, source = self._temperature(now)
-        empty = house_empty(self.get_state(irisone_bus.DOMAIN), self.cfg["adults"], now)
+        empty = house_empty(self.get_state(irisone_bus.DOMAIN), self.cfg["persons"], self.cfg["adults"], now)
         for d in self.cfg["doors"]:
             e = d["entity"]
             rec = self.doors.get(e)
@@ -305,8 +308,11 @@ class DoorOpenTooLong(hass.Hass):
             minutes = rules.threshold_minutes(d["bands"], temp, self.cfg["unknown_minutes"], empty)
             if not rules.is_due(rec, now, minutes):
                 continue
+            if minutes is None and rules.threshold_minutes(d["bands"], temp, self.cfg["unknown_minutes"], True):
+                continue  # warned while the house was empty, and somebody has come home to a warm day
             message = rules.format_message(d["name"], now - rec["open_since"], temp, source)
-            if self._send(e, message, now, empty):
+            unsure = self.cfg["unsure_s"] and now - rec["open_since"] >= self.cfg["unsure_s"]
+            if self._send(e, message, now, empty, unsure):
                 rec["warned"] = True
                 self._save_state()
 
@@ -315,12 +321,19 @@ class DoorOpenTooLong(hass.Hass):
             self.log(f"[DOOR011] only_when_away: there is no irisone.presence_{name}, so that receiver is never told",
                      level="ERROR")
 
-    def _send(self, entity, message, now, empty):
-        """Send to every person; returns True if at least one send went out."""
+    def _send(self, entity, message, now, empty, unsure=False):
+        """Send to every person; returns True if at least one send went out.
+
+        `unsure`: open so long that not knowing whether somebody is home is a reason to tell
+        those who are away. A phone that has stopped reporting would otherwise silence it.
+        """
         domain = self.get_state(irisone_bus.DOMAIN)
         # A child at home doesn't make it less urgent for the adults who are away.
         alone = {t for t, adults in self.cfg["adults"].items() if home_alone(domain, t, adults, now)}
         urgent = self.cfg["urgent_when_empty"] and (empty or bool(alone))
+        if unsure and self.cfg["urgent_when_empty"]:
+            urgent = urgent or not any(irisone_bus.in_home_for_target(domain, t, now)
+                                       for t in self.cfg["persons"] if t not in self.cfg["adults"])
         hour = self.get_now().hour
         sent = False
         for target in self.cfg["persons"]:

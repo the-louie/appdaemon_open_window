@@ -135,6 +135,7 @@ door_open_too_long:
   mute_s: 43200                        # "Tysta" on a warning: all door warnings, everyone, 12 h
   quiet_hours: true                    # the FIRST warning always goes out; repeats wait 22-07
   urgent_when_house_empty: true        # URGENT reaches people who are away
+  # urgent_when_unsure_s: 600          # nobody known home and somebody unknown: tell those away after 10 min
   doors:
     - entity: binary_sensor.patio_door
       name: Altandörren
