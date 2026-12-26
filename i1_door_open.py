@@ -18,6 +18,10 @@ door_open_too_long:
     - name: bo
       notify: mobile_app_phone_b
       reporting_entity: sensor.phone_b_battery_level   # optional, see below
+    - name: child
+      notify: mobile_app_phone_c
+      only_when_away: [anna, bo]         # told only when home and all of these are away;
+                                         # the names in irisone.presence_<name>
   silent_after_s: 172800               # a phone whose reporting_entity has not updated
                                        # this long gets no warnings until it reports again
   temperature:
@@ -65,6 +69,28 @@ KNOWN_KEYS = {
 }
 
 
+def home_alone(domain, target, adults, now):
+    """Is the person behind `target` home, and every one of `adults` surely away?
+
+    `adults` are the names in irisone.presence_<name>. Anything unknown is a no: the
+    adults get the warning whatever this says, so a child is only told when it is certain.
+    """
+    if irisone_bus.in_home_for_target(domain, target, now) is not True:
+        return False
+    return all(irisone_bus.read_fact(domain.get(f"{irisone_bus.DOMAIN}.presence_{a}"), now) == "away"
+               for a in adults)
+
+
+def adults_of(person):
+    """`only_when_away` of one receiver: a list of names, or None when it isn't set."""
+    names = person.get("only_when_away")
+    if names is None and "only_when_away" not in person:
+        return None
+    if not isinstance(names, list) or not names or not all(isinstance(n, str) and n.strip() for n in names):
+        raise ValueError("only_when_away must be a list of names from irisone.presence_<name>")
+    return names
+
+
 def validate(args, name):
     """Parse and check the config (D1: fail loud). Returns a dict. No HA access."""
     unknown = set(args) - KNOWN_KEYS
@@ -82,6 +108,12 @@ def validate(args, name):
         if "reporting_entity" in p and (not isinstance(p["reporting_entity"], str)
                                         or not p["reporting_entity"].strip()):
             raise ValueError(f"persons[{i}].reporting_entity must be an entity id")
+        try:
+            adults_of(p)
+        except ValueError as e:
+            raise ValueError(f"persons[{i}].{e}") from None
+    if all(adults_of(p) for p in persons):
+        raise ValueError("persons needs somebody without only_when_away")
     temp = args.get("temperature")
     if not isinstance(temp, dict) or not isinstance(temp.get("sensor"), str):
         raise ValueError("temperature.sensor is required")
@@ -115,6 +147,7 @@ def validate(args, name):
     return {
         "persons": [p["notify"] for p in persons],
         "reporting": {p["notify"]: p["reporting_entity"] for p in persons if "reporting_entity" in p},
+        "adults": {p["notify"]: adults_of(p) for p in persons if adults_of(p)},
         "silent_after_s": silent_after,
         "sensor": temp["sensor"], "fallback": temp.get("fallback"), "max_age_s": max_age,
         "unknown_minutes": unknown_minutes, "repeat_after_s": repeat, "mute_s": mute,
@@ -252,12 +285,17 @@ class DoorOpenTooLong(hass.Hass):
 
     def _send(self, entity, message, now, house_empty):
         """Send to every person; returns True if at least one send went out."""
-        urgent = self.cfg["urgent_when_empty"] and house_empty
         domain = self.get_state(irisone_bus.DOMAIN)
+        # A child at home doesn't make it less urgent for the adults who are away.
+        alone = {t for t, adults in self.cfg["adults"].items() if home_alone(domain, t, adults, now)}
+        urgent = self.cfg["urgent_when_empty"] and (house_empty or bool(alone))
         hour = self.get_now().hour
         sent = False
         for target in self.cfg["persons"]:
             if self._phone_silent(target, now):
+                continue
+            child = target in self.cfg["adults"]
+            if child and target not in alone:
                 continue
             in_home, since = irisone_bus.presence_for_target(domain, target, now)
             if urgent:
@@ -278,8 +316,9 @@ class DoorOpenTooLong(hass.Hass):
             if not send:
                 continue
             try:
-                data = {"actions": [{"action": f"{ACTION_PREFIX}|{self.name}",
-                                     "title": "Tysta"}]}
+                # The button silences every door for everybody, so a child doesn't get it.
+                data = {} if child else {"actions": [{"action": f"{ACTION_PREFIX}|{self.name}",
+                                                      "title": "Tysta"}]}
                 self.call_service(f"notify/{target}", title="Dörr öppen", message=message,
                                   data={**data, **self._notification_data()})
             except Exception as e:

@@ -219,6 +219,8 @@ the outdoor temperature allows, and repeats until the door closes.
 - **Presence**: NON_URGENT, so a person who is away is skipped, except when
   nobody is home (`irisone.presence_anyone_home` = away) and
   `urgent_when_house_empty` is true: then URGENT, to everyone.
+- **A child** (`only_when_away: [names]` on a person) is told only when home and
+  everybody named is away, by `irisone.presence_<name>`. Unknown means no message.
 - **"Tysta"** (mute) on a warning mutes every door warning, for everyone, for
   `mute_s` (12 h, owner 2026-12-03). The mute survives restarts.
 - **Restarts**: open doors and repeat timers are kept in `state_file`. A door

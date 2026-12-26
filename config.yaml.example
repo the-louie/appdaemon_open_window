@@ -111,6 +111,11 @@ door_open_too_long:
       notify: mobile_app_phone_a    # gated by irisone.presence_* (T-69)
     - name: bo
       notify: mobile_app_phone_b
+    # Told only when home and everybody named is away (the names in irisone.presence_<name>).
+    # Anything unknown means no message. No "Tysta" button, that one is for everybody.
+    # - name: child
+    #   notify: mobile_app_phone_c
+    #   only_when_away: [anna, bo]
   temperature:
     sensor: sensor.ute_temperatur       # the combined outdoor reading (H-64)
     fallback: weather.forecast_home     # its `temperature` attribute
