@@ -54,6 +54,7 @@ import appdaemon.plugins.hass.hassapi as hass
 import door_rules as rules
 import ha_states
 import irisone_bus
+import message_gate
 import notification_policy as policy
 
 ANYONE_HOME = f"{irisone_bus.DOMAIN}.presence_anyone_home"
@@ -361,6 +362,8 @@ class DoorOpenTooLong(hass.Hass):
                                           repeat_after=self.cfg["repeat_after_s"])
             if not send:
                 continue
+            if not message_gate.passes(self, message_gate.NOW, entity, "open", target, message):
+                continue  # d2 is not marked: an open door is asked about again at the next look
             try:
                 # The button silences every door for everybody, so a child doesn't get it.
                 data = {} if child else {"actions": [{"action": f"{ACTION_PREFIX}|{self.name}",

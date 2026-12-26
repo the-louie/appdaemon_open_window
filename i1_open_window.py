@@ -47,6 +47,7 @@ import os
 
 import ha_states
 import irisone_bus
+import message_gate
 import notification_policy as policy
 
 
@@ -537,6 +538,11 @@ class TemperatureWindowNotification(hass.Hass):
             if not send:
                 self.log(f"Holding notification to {notify_service}: {reason}",
                          level="DEBUG")
+                continue
+
+            if not message_gate.passes(self, message_gate.NOW, self.name, kind, notify_service, full_message):
+                self._message_cooldowns[notify_service] = time.time()
+                self._save_state()
                 continue
 
             try:
