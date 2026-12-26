@@ -540,11 +540,6 @@ class TemperatureWindowNotification(hass.Hass):
                          level="DEBUG")
                 continue
 
-            if not message_gate.passes(self, message_gate.NOW, self.name, kind, notify_service, full_message):
-                self._message_cooldowns[notify_service] = time.time()
-                self._save_state()
-                continue
-
             try:
                 action_data = {
                     "actions": [{
@@ -554,9 +549,14 @@ class TemperatureWindowNotification(hass.Hass):
                 }
                 # Channel keys spread LAST so a future edit to action_data cannot
                 # silently override them and reintroduce the dropped-notification bug.
-                self.call_service(f"notify/{notify_service}", message=full_message, data={**action_data, **self._notification_data()})
+                outcome, _ = message_gate.deliver(
+                    self, message_gate.NOW, self.name, kind, notify_service, full_message,
+                    lambda t=notify_service, a=action_data: self.call_service(
+                        f"notify/{t}", message=full_message, data={**a, **self._notification_data()}))
                 self._message_cooldowns[notify_service] = time.time()
                 self._save_state()
+                if outcome == message_gate.OUT_KEPT:
+                    continue
                 self._report_gate(kind, notify_service, gate_send, gate_reason)
                 self.log(f"Notification sent to {notify_service} ({gate_reason})")
             except Exception as e:

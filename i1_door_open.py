@@ -362,14 +362,16 @@ class DoorOpenTooLong(hass.Hass):
                                           repeat_after=self.cfg["repeat_after_s"])
             if not send:
                 continue
-            if not message_gate.passes(self, message_gate.NOW, entity, "open", target, message):
-                continue  # d2 is not marked: an open door is asked about again at the next look
             try:
                 # The button silences every door for everybody, so a child doesn't get it.
                 data = {} if child else {"actions": [{"action": f"{ACTION_PREFIX}|{self.name}",
                                                       "title": "Tysta"}]}
-                self.call_service(f"notify/{target}", title="Dörr öppen", message=message,
-                                  data={**data, **self._notification_data()})
+                outcome, _ = message_gate.deliver(
+                    self, message_gate.NOW, entity, "open", target, message,
+                    lambda t=target, d=data: self.call_service(
+                        f"notify/{t}", title="Dörr öppen", message=message, data={**d, **self._notification_data()}))
+                if outcome == message_gate.OUT_KEPT:
+                    continue  # d2 is not marked: an open door is asked about again at the next look
             except Exception as e:
                 line = traceback.extract_tb(e.__traceback__)[-1].lineno
                 self.log(f"[DOOR006] send to {target} failed: {e} (line {line})", level="ERROR")
