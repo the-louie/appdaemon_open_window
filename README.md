@@ -217,10 +217,12 @@ the outdoor temperature allows, and repeats until the door closes.
 - **Repeats** every `repeat_after_s` (900). The first warning goes out at any
   hour; repeats wait out quiet hours (22–07) unless `quiet_hours: false`.
 - **Presence**: NON_URGENT, so a person who is away is skipped, except when
-  nobody is home (`irisone.presence_anyone_home` = away) and
-  `urgent_when_house_empty` is true: then URGENT, to everyone.
+  everybody in `irisone.presence_<name>` is known to be away and
+  `urgent_when_house_empty` is true: then URGENT, to everyone. A child
+  (below) counts only when known to be home, so a child's dead phone never
+  takes the warning from the adults.
 - **A child** (`only_when_away: [names]` on a person) is told only when home and
-  everybody named is away, by `irisone.presence_<name>`. Unknown means no message.
+  everybody named is away, by `irisone.presence_<name>`. Unknown means no message, and none in quiet hours.
 - **"Tysta"** (mute) on a warning mutes every door warning, for everyone, for
   `mute_s` (12 h, owner 2026-12-03). The mute survives restarts.
 - **Restarts**: open doors and repeat timers are kept in `state_file`. A door

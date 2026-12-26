@@ -91,6 +91,34 @@ def adults_of(person):
     return names
 
 
+def missing_adults(domain, persons):
+    """Names in `only_when_away` that have no irisone.presence_<name>: that receiver would never be told."""
+    names = {n for p in persons for n in adults_of(p) or []}
+    return sorted(n for n in names if f"{irisone_bus.DOMAIN}.presence_{n}" not in (domain or {}))
+
+
+def house_empty(domain, children, now):
+    """Is everybody known to be away? `children` are the receivers with `only_when_away`.
+
+    A child counts only when known to be home: a phone that has stopped reporting must not
+    take the warning from the adults. An adult who is unknown may be home, so then it's a no.
+    """
+    adults = 0
+    for entity, state in (domain or {}).items():
+        if not entity.startswith(f"{irisone_bus.DOMAIN}.presence_") or entity == ANYONE_HOME:
+            continue
+        fact = irisone_bus.read_fact(state, now)
+        targets = (state.get("attributes") or {}).get("notify_targets") or []
+        if {irisone_bus.normalise_target(t) for t in targets} & {irisone_bus.normalise_target(c) for c in children}:
+            if fact == "home":
+                return False
+        elif fact != "away":
+            return False
+        else:
+            adults += 1
+    return adults > 0
+
+
 def validate(args, name):
     """Parse and check the config (D1: fail loud). Returns a dict. No HA access."""
     unknown = set(args) - KNOWN_KEYS
@@ -102,6 +130,8 @@ def validate(args, name):
     for i, p in enumerate(persons):
         if not isinstance(p, dict) or not isinstance(p.get("notify"), str) or not p["notify"].strip():
             raise ValueError(f"persons[{i}] needs a non-empty 'notify'")
+        if set(p) - {"name", "notify", "reporting_entity", "only_when_away", "tracker"}:
+            raise ValueError(f"persons[{i}] takes only name, notify, reporting_entity, only_when_away")
         if "tracker" in p:
             raise ValueError(f"persons[{i}].tracker was removed (T-69): presence comes "
                              f"from irisone.presence_*; delete the key")
@@ -184,6 +214,7 @@ class DoorOpenTooLong(hass.Hass):
         if not hasattr(policy, "URGENT") or not hasattr(policy, "NON_URGENT"):
             raise RuntimeError(f"stale notification_policy: {policy.__file__}")
         self._drop_logged = {}
+        self.run_in(self._check_adults, 120)  # presence may be published after this app has started
         self._frozen = set()
         self._temp_warned = False
         self._last_good = None
@@ -265,38 +296,40 @@ class DoorOpenTooLong(hass.Hass):
         if not self.doors or now < self.muted_until:
             return
         temp, source = self._temperature(now)
-        house_empty = self._house_empty(now)
+        empty = house_empty(self.get_state(irisone_bus.DOMAIN), self.cfg["adults"], now)
         for d in self.cfg["doors"]:
             e = d["entity"]
             rec = self.doors.get(e)
             if rec is None or e in self._frozen:
                 continue
-            minutes = rules.threshold_minutes(d["bands"], temp, self.cfg["unknown_minutes"], house_empty)
+            minutes = rules.threshold_minutes(d["bands"], temp, self.cfg["unknown_minutes"], empty)
             if not rules.is_due(rec, now, minutes):
                 continue
             message = rules.format_message(d["name"], now - rec["open_since"], temp, source)
-            if self._send(e, message, now, house_empty):
+            if self._send(e, message, now, empty):
                 rec["warned"] = True
                 self._save_state()
 
-    def _house_empty(self, now):
-        state = self.get_state(ANYONE_HOME, attribute="all")
-        return irisone_bus.read_fact(state, now) == "away"
+    def _check_adults(self, kwargs):
+        for name in missing_adults(self.get_state(irisone_bus.DOMAIN), self.args["persons"]):
+            self.log(f"[DOOR011] only_when_away: there is no irisone.presence_{name}, so that receiver is never told",
+                     level="ERROR")
 
-    def _send(self, entity, message, now, house_empty):
+    def _send(self, entity, message, now, empty):
         """Send to every person; returns True if at least one send went out."""
         domain = self.get_state(irisone_bus.DOMAIN)
         # A child at home doesn't make it less urgent for the adults who are away.
         alone = {t for t, adults in self.cfg["adults"].items() if home_alone(domain, t, adults, now)}
-        urgent = self.cfg["urgent_when_empty"] and (house_empty or bool(alone))
+        urgent = self.cfg["urgent_when_empty"] and (empty or bool(alone))
         hour = self.get_now().hour
         sent = False
         for target in self.cfg["persons"]:
             if self._phone_silent(target, now):
                 continue
             child = target in self.cfg["adults"]
-            if child and target not in alone:
-                continue
+            if child and (target not in alone
+                          or policy.in_quiet_hours(hour, self.cfg["quiet_start"], self.cfg["quiet_end"])):
+                continue  # a child isn't woken, the adults are told as always
             in_home, since = irisone_bus.presence_for_target(domain, target, now)
             if urgent:
                 gate_send, gate_reason = policy.should_notify(policy.URGENT, in_home)
