@@ -8,7 +8,7 @@ open_window_notification:
   class: TemperatureWindowNotification
   persons:
     - name: Lars
-      notify: mobile_app_iphone_28    # gated by irisone.presence_* (T-69); no tracker key
+      notify: mobile_app_phone_a    # gated by irisone.presence_* (T-69); no tracker key
   temperature:
     sensor: sensor.bedroom_temperature
     below: 16

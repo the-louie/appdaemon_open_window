@@ -13,11 +13,11 @@ door_open_too_long:
   module: i1_door_open
   class: DoorOpenTooLong
   persons:
-    - name: anders
-      notify: mobile_app_pixel_9_pro
-    - name: kicki
-      notify: mobile_app_kicki_iphone
-      reporting_entity: sensor.kicki_iphone_battery_level   # optional, see below
+    - name: anna
+      notify: mobile_app_phone_a
+    - name: bo
+      notify: mobile_app_phone_b
+      reporting_entity: sensor.phone_b_battery_level   # optional, see below
   silent_after_s: 172800               # a phone whose reporting_entity has not updated
                                        # this long gets no warnings until it reports again
   temperature:
@@ -34,7 +34,7 @@ door_open_too_long:
   mute_s: 43200                        # 'Tysta' on a warning mutes all door warnings this long
   urgent_when_house_empty: true
   doors:
-    - entity: binary_sensor.altandorr_door_sensor
+    - entity: binary_sensor.patio_door
       name: Altandörren
   state_file: /conf/door_open_door_open_too_long.json
   notification_channel: temperature_alerts

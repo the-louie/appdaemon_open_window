@@ -8,7 +8,7 @@ open_window_notification:
   # List of people to notify - at least one person required
   persons:
     - name: Lars                        # Human-readable name (optional)
-      notify: mobile_app_iphone_28      # Notification service (required)
+      notify: mobile_app_phone_a      # Notification service (required)
       # No tracker key (removed T-69): non-urgent messages are dropped for anyone
       # irisone.presence_* says is away. The key now refuses to start the app.
 
@@ -107,10 +107,10 @@ door_open_too_long:
   module: i1_door_open
   class: DoorOpenTooLong
   persons:
-    - name: anders
-      notify: mobile_app_pixel_9_pro    # gated by irisone.presence_* (T-69)
-    - name: kicki
-      notify: mobile_app_angelinas_iphone_2025
+    - name: anna
+      notify: mobile_app_phone_a    # gated by irisone.presence_* (T-69)
+    - name: bo
+      notify: mobile_app_phone_b
   temperature:
     sensor: sensor.ute_temperatur       # the combined outdoor reading (H-64)
     fallback: weather.forecast_home     # its `temperature` attribute
@@ -131,20 +131,19 @@ door_open_too_long:
   quiet_hours: true                    # the FIRST warning always goes out; repeats wait 22-07
   urgent_when_house_empty: true        # URGENT reaches people who are away
   doors:
-    - entity: binary_sensor.altandorr_door_sensor
+    - entity: binary_sensor.patio_door
       name: Altandörren
-    - entity: binary_sensor.entredorr_door_sensor
+    - entity: binary_sensor.front_door
       name: Entrédörren
-    - entity: binary_sensor.kallardorren_door_sensor
+    - entity: binary_sensor.cellar_door
       name: Källardörren
-    - entity: binary_sensor.sovrum_balkong_door_sensor
+    - entity: binary_sensor.bedroom_balcony_door
       name: Balkongdörren i sovrummet
-    - entity: binary_sensor.v1_balkong_dorr_oppning
+    - entity: binary_sensor.living_room_balcony_door
       name: Balkongdörren i TV-rummet
-    - entity: binary_sensor.maggans_dorr_door_sensor
-      name: Maggans dörr
-    - entity: binary_sensor.vr_door_door_sensor
-      name: VR-dörren
-    # binary_sensor.lumi_lumi_sensor_magnet_aq2_on_off: uterum skjutdörr, broken (H-43)
+    - entity: binary_sensor.garage_door
+      name: Garagedörren
+    - entity: binary_sensor.workshop_door
+      name: Verkstadsdörren
   state_file: /conf/door_open_door_open_too_long.json
   notification_channel: temperature_alerts
