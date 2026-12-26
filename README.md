@@ -221,7 +221,7 @@ the outdoor temperature allows, and repeats until the door closes.
   `urgent_when_house_empty` is true: then URGENT, to everyone. A child
   (below) counts only when known to be home, so a child's dead phone never
   takes the warning from the adults.
-- **Not sure** (`urgent_when_unsure_s`, 0 = off): nobody is known to be home, and
+- **Not sure** (`urgent_when_unsure_s`, 0 = off): none of the receivers is known to be home, and
   somebody can't be placed (a phone that has stopped reporting). After this many
   seconds with the door open, those who are away are told too.
 - **A child** (`only_when_away: [names]` on a person) is told only when home and
