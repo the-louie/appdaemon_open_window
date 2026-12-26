@@ -553,6 +553,9 @@ class TemperatureWindowNotification(hass.Hass):
                     self, message_gate.NOW, self.name, kind, notify_service, full_message,
                     lambda t=notify_service, a=action_data: self.call_service(
                         f"notify/{t}", message=full_message, data={**a, **self._notification_data()}))
+                if outcome == message_gate.OUT_FAILED:
+                    self.log(f"Home Assistant did not take the message to {notify_service}", level="WARNING")
+                    continue  # not marked: the next look tries again
                 self._message_cooldowns[notify_service] = time.time()
                 self._save_state()
                 if outcome == message_gate.OUT_KEPT:
