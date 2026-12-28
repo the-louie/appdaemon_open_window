@@ -77,7 +77,8 @@ Notification message configuration:
 ### `when`
 Time window configuration:
 - `after`: Hour to start monitoring (required, integer 0-23)
-- `before`: Hour to stop monitoring (required, integer 0-23)
+- `before`: Hour to stop monitoring (required, integer 0-23): with 15 and 20 the last look is at 19:59
+- `after` may be later than `before`: 22 and 6 is the night
 - **Note**: `after` and `before` cannot be the same value
 
 ### `nowcast_sensor`

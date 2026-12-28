@@ -234,23 +234,9 @@ class TemperatureWindowNotification(hass.Hass):
             # Set up event listeners and scheduling
             self.listen_event(self._handle_notification_action, "mobile_app_notification_action")
 
-            # Schedule checks
-            current_hour = self.get_now().hour
-            after_hour, before_hour = self.time_config["after"], self.time_config["before"]
-            if after_hour <= current_hour < before_hour:
-                self.run_every(self._check_conditions, "now", 60)
-                self.log("Started periodic checks (within active time window)")
-            else:
-                now = self.get_now()
-                after_hour = self.time_config["after"]
-                if now.hour < after_hour:
-                    next_check = now.replace(hour=after_hour, minute=0, second=0, microsecond=0)
-                else:
-                    next_check = (now + timedelta(days=1)).replace(hour=after_hour, minute=0, second=0, microsecond=0)
-                self.run_at(self._start_checks, next_check)
-
-            after_hour = self.time_config["after"]
-            self.run_daily(self._start_checks, f"{after_hour:02d}:00:00")
+            # One timer for the app's whole life. _check_conditions looks at the hours itself:
+            # a timer started at `after` has nothing that stops it at `before`.
+            self.run_every(self._check_conditions, "now", 60)
 
             self.log("TemperatureWindowNotification initialized successfully")
         except ValueError as e:
@@ -287,10 +273,6 @@ class TemperatureWindowNotification(hass.Hass):
                 continue
         return f", CO₂ {'/'.join(readings)} ppm" if readings else ""
 
-    def _start_checks(self, kwargs):
-        """Start periodic condition checking."""
-        self.run_every(self._check_conditions, "now", 60)
-
     def _log_situation(self, situation: str | None, text: str = "") -> None:
         """Log when the situation changes, not on every 60 s check.
 
@@ -305,6 +287,11 @@ class TemperatureWindowNotification(hass.Hass):
 
     def _check_conditions(self, kwargs):
         """Check temperature and window conditions and send notifications if needed."""
+        # The same rule as quiet hours: `after` counts, `before` doesn't, and 22 to 6 goes past midnight.
+        if not policy.in_quiet_hours(self.get_now().hour, self.time_config["after"], self.time_config["before"]):
+            self._log_situation(None)
+            return
+
         # Get temperature
         temp_state = self.get_state(self.temperature_config["sensor"])
         if ha_states.not_reporting(temp_state):
