@@ -370,6 +370,8 @@ class DoorOpenTooLong(hass.Hass):
                     self, message_gate.NOW, entity, "open", target, message,
                     lambda t=target, d=data: self.call_service(
                         f"notify/{t}", title="Dörr öppen", message=message, data={**d, **self._notification_data()}))
+                if outcome == message_gate.OUT_FAILED:
+                    self.log(f"[DOOR006] Home Assistant did not take the message to {target}", level="WARNING")
                 if outcome in (message_gate.OUT_KEPT, message_gate.OUT_FAILED):
                     continue  # d2 is not marked: an open door is asked about again at the next look
             except Exception as e:
